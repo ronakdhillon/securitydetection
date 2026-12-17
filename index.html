@@ -1,0 +1,1574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>PresenceGuard AI — Face-First Presence Monitor</title>
+
+  <!-- Google Fonts: Inter & JetBrains Mono for diagnostic HUD -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            bg: '#F7F9FC',
+            card: '#FFFFFF',
+            borderSubtle: '#E5EAF1',
+            ink: '#172033',
+            muted: '#64748B',
+            accent: '#2563EB',
+            success: '#16A34A',
+            warning: '#D97706',
+            danger: '#DC2626',
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <!-- TensorFlow.js & COCO-SSD (Real-time Person / Body Detection) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+  <!-- AI Libraries: @vladmandic/face-api (Modern TF.js-compatible Face Detection, Landmarks & Recognition) -->
+  <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
+
+  <style>
+    :root {
+      color-scheme: light;
+    }
+    html, body {
+      background-color: #F7F9FC;
+      color: #172033;
+      font-family: 'Inter', system-ui, sans-serif;
+      overflow-x: hidden;
+      -webkit-tap-highlight-color: transparent;
+    }
+    /* Safe area insets for notched phones */
+    .safe-top { padding-top: env(safe-area-inset-top, 0px); }
+    .safe-bottom { padding-bottom: env(safe-area-inset-bottom, 0px); }
+
+    /* Red blinking alert animations tailored for Light Theme */
+    @keyframes alert-pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.35); border-color: #DC2626; }
+      50% { box-shadow: 0 0 24px 4px rgba(220, 38, 38, 0.18); border-color: #F87171; }
+    }
+    @keyframes status-blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    @keyframes screen-flash {
+      0%, 100% { background-color: #F7F9FC; }
+      50% { background-color: #FEF2F2; }
+    }
+    .alert-active-screen {
+      animation: screen-flash 1.4s infinite ease-in-out;
+    }
+    .alert-active-card {
+      animation: alert-pulse 1.1s infinite ease-in-out;
+    }
+    .blink-fast {
+      animation: status-blink 0.8s infinite ease-in-out;
+    }
+
+    /* Subtle custom scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #F7F9FC; }
+    ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94A3B8; }
+
+    /* Ensure canvas overlays video seamlessly */
+    .camera-stage video,
+    .camera-stage canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-bg text-ink safe-top safe-bottom">
+
+  <!-- ==================== FULL-WIDTH ALERT BANNER (Hidden until Disappearance Alert) ==================== -->
+  <div id="globalAlertBanner" class="hidden sticky top-0 z-50 bg-red-50 text-red-900 px-4 py-3 shadow-sm border-b-2 border-danger">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <span class="flex h-3.5 w-3.5 relative">
+          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-danger opacity-75"></span>
+          <span class="relative inline-flex rounded-full h-3.5 w-3.5 bg-danger"></span>
+        </span>
+        <div>
+          <p class="font-extrabold text-sm sm:text-base tracking-wide uppercase text-danger">ALERT: Person Not Detected</p>
+          <p id="globalAlertSubtext" class="text-xs sm:text-sm text-red-800">Monitoring lost sight of the registered person.</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="btnSilenceAlert" class="px-3.5 py-2 rounded-xl bg-white hover:bg-red-100 border border-red-200 text-red-800 text-xs font-semibold transition flex items-center gap-1.5 shadow-sm">
+          <i data-lucide="volume-x" class="w-4 h-4"></i> Silence Audio
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TOP NAVIGATION ==================== -->
+  <header class="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-borderSubtle shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center shrink-0">
+          <i data-lucide="shield-check" class="w-5 h-5 text-accent"></i>
+        </div>
+        <div class="min-w-0">
+          <h1 class="font-bold text-base sm:text-lg leading-tight truncate tracking-tight text-ink">PresenceGuard <span class="text-accent">AI</span></h1>
+          <p class="text-[11px] text-muted hidden sm:block truncate">Face-First Local Presence Monitor</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+        <!-- Live Camera Connection Pill -->
+        <div id="navCamPill" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-bg border border-borderSubtle text-xs font-medium text-muted">
+          <span id="navCamDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+          <span id="navCamText" class="hidden sm:inline">Camera Idle</span>
+        </div>
+
+        <!-- Settings Button -->
+        <button id="btnOpenSettings" aria-label="Settings" class="p-2.5 rounded-xl bg-white hover:bg-bg border border-borderSubtle text-muted hover:text-ink transition shadow-sm">
+          <i data-lucide="settings" class="w-5 h-5"></i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== AI MODEL LOADING BAR ==================== -->
+  <div id="modelLoaderBar" class="bg-white border-b border-borderSubtle px-4 py-2.5">
+    <div class="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 text-xs sm:text-sm">
+        <i data-lucide="cpu" class="w-4 h-4 text-accent animate-pulse shrink-0"></i>
+        <span id="modelStatusText" class="text-ink font-medium">Initializing AI vision engines (Face-API + COCO-SSD)...</span>
+      </div>
+      <div class="flex items-center gap-3 w-full sm:w-64">
+        <div class="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden border border-borderSubtle">
+          <div id="modelProgressFill" class="h-full bg-accent transition-all duration-300" style="width: 10%"></div>
+        </div>
+        <span id="modelProgressPct" class="text-xs font-mono text-muted w-9 text-right">10%</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MAIN DASHBOARD ==================== -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 sm:py-6 pb-20 sm:pb-6 space-y-5">
+
+    <!-- 1. REGISTERED PERSON / ADD PERSON CARD (Top Priority) -->
+    <section class="bg-card border border-borderSubtle rounded-2xl p-4 sm:p-5 shadow-[0_2px_10px_rgba(15,23,42,0.04)]">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div class="flex items-start sm:items-center gap-3.5">
+          <div id="personAvatarBadge" class="w-12 h-12 rounded-2xl bg-slate-100 border border-borderSubtle flex items-center justify-center shrink-0">
+            <i data-lucide="user-plus" class="w-6 h-6 text-muted"></i>
+          </div>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 id="registeredPersonTitle" class="text-base sm:text-lg font-bold text-ink truncate">No Person Registered</h2>
+              <span id="registrationStatusPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-muted border border-borderSubtle">
+                Unregistered
+              </span>
+            </div>
+            <p id="registeredPersonMeta" class="text-xs sm:text-sm text-muted mt-0.5">
+              Register one individual's face locally to begin face-first presence monitoring. Stored privately in IndexedDB.
+            </p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btnEnableSound" class="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-sm font-semibold transition flex items-center justify-center gap-2">
+            <i data-lucide="volume-2" class="w-4 h-4"></i>
+            <span id="btnEnableSoundText">Enable Sound</span>
+          </button>
+
+          <button id="btnAddPerson" class="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-accent hover:bg-blue-700 text-white text-sm font-semibold transition flex items-center justify-center gap-2 shadow-sm active:scale-[0.99]">
+            <i data-lucide="scan-face" class="w-4 h-4"></i>
+            <span id="btnAddPersonText">Add Person</span>
+          </button>
+
+          <button id="btnDeletePerson" class="hidden px-3.5 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-danger text-sm font-semibold transition items-center justify-center gap-1.5">
+            <i data-lucide="trash-2" class="w-4 h-4"></i>
+            <span>Delete</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- MAIN RESPONSIVE GRID: Camera (Left/Top) + Status & History (Right/Bottom) -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+      <!-- 2. LIVE CAMERA CARD (7 cols on desktop) -->
+      <section id="cameraCard" class="lg:col-span-7 bg-card border border-borderSubtle rounded-2xl overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.04)] flex flex-col">
+        <!-- Camera Card Header -->
+        <div class="px-4 py-3 border-b border-borderSubtle flex flex-wrap items-center justify-between gap-2 bg-white">
+          <div class="flex items-center gap-2">
+            <i data-lucide="video" class="w-4 h-4 text-accent"></i>
+            <h2 class="text-sm font-semibold text-ink">Live Camera Feed</h2>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <!-- Camera Selector -->
+            <select id="cameraSelect" aria-label="Select Camera" class="bg-bg border border-borderSubtle text-xs text-ink rounded-lg px-2.5 py-1.5 max-w-[175px] truncate focus:outline-none focus:ring-2 focus:ring-accent">
+              <option value="">Detecting cameras...</option>
+            </select>
+
+            <!-- Fullscreen toggle -->
+            <button id="btnFullscreen" title="Toggle Fullscreen" class="p-1.5 rounded-lg bg-bg hover:bg-slate-200/70 border border-borderSubtle text-muted hover:text-ink transition">
+              <i data-lucide="maximize-2" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Video Stage -->
+        <div id="cameraStage" class="camera-stage relative w-full aspect-[4/3] sm:aspect-video bg-slate-100 overflow-hidden">
+          <video id="liveVideo" autoplay playsinline muted></video>
+          <canvas id="overlayCanvas"></canvas>
+
+          <!-- Overlay HUD Top-Left Pills -->
+          <div class="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 pointer-events-none">
+            <span id="hudFps" class="px-2.5 py-1 rounded-full bg-white/90 backdrop-blur text-[11px] font-mono font-medium text-ink border border-borderSubtle shadow-sm">FPS: --</span>
+            <span id="hudMatch" class="px-2.5 py-1 rounded-full bg-white/90 backdrop-blur text-[11px] font-mono font-medium text-success border border-green-200 shadow-sm">Match: --</span>
+            <span id="hudTrackingMode" class="px-2.5 py-1 rounded-full bg-white/90 backdrop-blur text-[11px] font-mono font-medium text-accent border border-blue-200 shadow-sm">Idle</span>
+          </div>
+
+          <!-- Placeholder / Error Overlay (Light Theme) -->
+          <div id="cameraOverlayMessage" class="absolute inset-0 z-30 flex flex-col items-center justify-center p-6 text-center bg-bg/95 backdrop-blur-sm">
+            <div class="w-14 h-14 rounded-2xl bg-white border border-borderSubtle shadow-sm flex items-center justify-center mb-3">
+              <i id="cameraOverlayIcon" data-lucide="camera" class="w-7 h-7 text-accent"></i>
+            </div>
+            <h3 id="cameraOverlayTitle" class="text-base font-bold text-ink mb-1">Camera Ready</h3>
+            <p id="cameraOverlayDesc" class="text-xs sm:text-sm text-muted max-w-sm mb-4">
+              Click "Start Camera" below to grant permission and begin live AI tracking.
+            </p>
+            <button id="btnOverlayRetry" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-blue-700 text-white text-sm font-semibold transition flex items-center gap-2 shadow-sm active:scale-[0.99]">
+              <i data-lucide="power" class="w-4 h-4"></i> Start Camera
+            </button>
+          </div>
+        </div>
+
+        <!-- Primary Touch-Friendly Controls -->
+        <div class="p-3 sm:p-4 bg-white border-t border-borderSubtle grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <button id="btnStartMonitor" class="px-3 py-3 rounded-xl bg-accent hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold transition flex items-center justify-center gap-1.5 shadow-sm">
+            <i data-lucide="play" class="w-4 h-4"></i> Start
+          </button>
+          <button id="btnPauseMonitor" disabled class="px-3 py-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-40 disabled:cursor-not-allowed text-amber-800 text-sm font-semibold transition flex items-center justify-center gap-1.5">
+            <i data-lucide="pause" class="w-4 h-4"></i> Pause
+          </button>
+          <button id="btnResumeMonitor" disabled class="px-3 py-3 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 disabled:opacity-40 disabled:cursor-not-allowed text-accent text-sm font-semibold transition flex items-center justify-center gap-1.5">
+            <i data-lucide="rotate-cw" class="w-4 h-4"></i> Resume
+          </button>
+          <button id="btnStopMonitor" disabled class="px-3 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed text-ink border border-borderSubtle text-sm font-semibold transition flex items-center justify-center gap-1.5">
+            <i data-lucide="square" class="w-4 h-4"></i> Stop
+          </button>
+        </div>
+      </section>
+
+      <!-- 3. RIGHT COLUMN: STATUS + ALERT HISTORY (5 cols on desktop) -->
+      <div class="lg:col-span-5 space-y-5">
+
+        <!-- MONITORING STATUS CARD -->
+        <section id="statusCard" class="bg-card border-2 border-borderSubtle rounded-2xl p-4 sm:p-5 shadow-[0_2px_10px_rgba(15,23,42,0.04)] transition-colors">
+          <div class="flex items-center justify-between mb-3">
+            <span class="text-xs font-semibold uppercase tracking-wider text-muted">Monitoring Status</span>
+            <span id="statusDuration" class="text-xs font-mono text-muted">00:00:00</span>
+          </div>
+
+          <div class="flex items-center gap-3.5 mb-4">
+            <div id="statusDotWrapper" class="w-12 h-12 rounded-2xl bg-slate-100 border border-borderSubtle flex items-center justify-center shrink-0">
+              <span id="statusDot" class="w-4 h-4 rounded-full bg-slate-400"></span>
+            </div>
+            <div class="min-w-0">
+              <h2 id="statusHeadline" class="text-lg sm:text-xl font-extrabold tracking-tight text-ink">CAMERA UNAVAILABLE</h2>
+              <p id="statusSubline" class="text-xs sm:text-sm text-muted">Start the camera to begin monitoring.</p>
+            </div>
+          </div>
+
+          <!-- Diagnostics & Confidence Meter -->
+          <div class="bg-bg border border-borderSubtle rounded-xl p-3 space-y-2.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-muted font-medium">Identity Confidence</span>
+              <span id="confidenceText" class="font-mono font-semibold text-ink">0%</span>
+            </div>
+            <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div id="confidenceBar" class="h-full bg-slate-400 transition-all duration-200" style="width: 0%"></div>
+            </div>
+            <div class="grid grid-cols-2 gap-2 pt-1 text-[11px] font-mono">
+              <div class="bg-white px-2.5 py-1.5 rounded-lg border border-borderSubtle flex justify-between">
+                <span class="text-muted">Face Dist:</span>
+                <span id="diagDistance" class="text-ink font-semibold">--</span>
+              </div>
+              <div class="bg-white px-2.5 py-1.5 rounded-lg border border-borderSubtle flex justify-between">
+                <span class="text-muted">Body Track:</span>
+                <span id="diagBodyTrack" class="text-ink font-semibold">None</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Privacy / Limitation Note -->
+          <p class="text-[11px] text-muted mt-3 leading-relaxed">
+            <strong class="text-ink">Privacy-First:</strong> 128-d face embeddings stay exclusively in your browser's IndexedDB. No images or biometrics are ever uploaded.
+          </p>
+        </section>
+
+        <!-- ALERT HISTORY CARD -->
+        <section class="bg-card border border-borderSubtle rounded-2xl p-4 sm:p-5 shadow-[0_2px_10px_rgba(15,23,42,0.04)] flex flex-col max-h-[380px]">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <i data-lucide="history" class="w-4 h-4 text-accent"></i>
+              <h2 class="text-sm font-semibold text-ink">Alert History</h2>
+            </div>
+            <button id="btnClearHistory" class="text-xs font-medium text-muted hover:text-danger transition">Clear</button>
+          </div>
+
+          <div id="alertHistoryList" class="flex-1 overflow-y-auto space-y-2 pr-1">
+            <div class="text-center py-8 text-xs text-muted">
+              No disappearance or return events recorded yet.
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </div>
+  </main>
+
+  <!-- ==================== MODAL: FACE REGISTRATION (Add / Replace Person) ==================== -->
+  <div id="registerModal" class="hidden fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white border border-borderSubtle rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
+      <div class="px-5 py-4 border-b border-borderSubtle flex items-center justify-between bg-white">
+        <div class="flex items-center gap-2.5">
+          <i data-lucide="scan-face" class="w-5 h-5 text-accent"></i>
+          <h3 class="font-bold text-base text-ink">Register Person Face</h3>
+        </div>
+        <button id="btnCloseRegister" class="p-1.5 rounded-lg hover:bg-slate-100 text-muted hover:text-ink">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div class="p-4 sm:p-5 space-y-4 overflow-y-auto">
+        <!-- Display Name Input -->
+        <div>
+          <label for="inputPersonName" class="block text-xs font-semibold text-ink mb-1.5">Person's Display Name</label>
+          <input id="inputPersonName" type="text" placeholder="e.g., Alex Morgan" maxlength="40"
+            class="w-full px-3.5 py-2.5 rounded-xl bg-bg border border-borderSubtle text-ink text-sm focus:outline-none focus:ring-2 focus:ring-accent" />
+        </div>
+
+        <!-- Live Capture Guide Preview -->
+        <div class="relative w-full aspect-[4/3] bg-slate-100 rounded-xl overflow-hidden border border-borderSubtle">
+          <video id="registerVideo" autoplay playsinline muted class="w-full h-full object-cover"></video>
+          <!-- Oval Face Guide Overlay -->
+          <div class="absolute inset-0 pointer-events-none flex items-center justify-center">
+            <div id="faceGuideOval" class="w-44 h-56 sm:w-48 sm:h-60 rounded-full border-2 border-dashed border-accent shadow-[0_0_0_9999px_rgba(247,249,252,0.55)] transition-colors"></div>
+          </div>
+          <div class="absolute bottom-3 inset-x-3 text-center">
+            <span id="registerGuideText" class="inline-block px-3.5 py-1 rounded-full bg-white/95 border border-borderSubtle shadow-sm text-xs font-semibold text-accent">
+              Center exactly one face inside the oval
+            </span>
+          </div>
+        </div>
+
+        <!-- Consent Checkbox -->
+        <label class="flex items-start gap-2.5 text-xs text-muted cursor-pointer select-none">
+          <input id="inputConsent" type="checkbox" class="mt-0.5 accent-accent w-4 h-4 rounded" />
+          <span>I have consent from this person. I understand only a mathematical face embedding is stored locally in this browser's IndexedDB.</span>
+        </label>
+
+        <!-- Error / Status Box -->
+        <div id="registerFeedback" class="hidden px-3 py-2 rounded-xl text-xs font-medium"></div>
+      </div>
+
+      <div class="px-5 py-4 border-t border-borderSubtle flex items-center justify-end gap-2.5 bg-bg/60">
+        <button id="btnCancelRegister" class="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-borderSubtle text-ink text-sm font-semibold transition">Cancel</button>
+        <button id="btnCaptureFace" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-blue-700 text-white text-sm font-semibold transition flex items-center gap-2 shadow-sm">
+          <i data-lucide="camera" class="w-4 h-4"></i> Capture & Save
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: SETTINGS & PRIVACY ==================== -->
+  <div id="settingsModal" class="hidden fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white border border-borderSubtle rounded-2xl w-full max-w-md overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+      <div class="px-5 py-4 border-b border-borderSubtle flex items-center justify-between bg-white">
+        <div class="flex items-center gap-2">
+          <i data-lucide="settings" class="w-5 h-5 text-accent"></i>
+          <h3 class="font-bold text-base text-ink">Settings & Privacy</h3>
+        </div>
+        <button id="btnCloseSettings" class="p-1.5 rounded-lg hover:bg-slate-100 text-muted hover:text-ink">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div class="p-5 space-y-5 overflow-y-auto text-sm text-ink">
+        <!-- Audio Settings -->
+        <div class="space-y-3">
+          <h4 class="text-xs font-semibold uppercase tracking-wider text-muted">Alert Audio</h4>
+          <label class="flex items-center justify-between">
+            <span>Enable Alert Sound</span>
+            <input id="settingSoundEnabled" type="checkbox" checked class="accent-accent w-4 h-4" />
+          </label>
+          <label class="flex items-center justify-between">
+            <span>Voice Announcement</span>
+            <input id="settingVoiceEnabled" type="checkbox" checked class="accent-accent w-4 h-4" />
+          </label>
+          <div>
+            <div class="flex justify-between text-xs text-muted mb-1">
+              <span>Alert Volume</span>
+              <span id="settingVolumeVal" class="font-mono text-ink">85%</span>
+            </div>
+            <input id="settingVolume" type="range" min="0" max="100" value="85" class="w-full accent-accent" />
+          </div>
+          <button id="btnTestAlert" class="w-full py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-semibold transition">
+            Test Alert Siren & Voice
+          </button>
+        </div>
+
+        <hr class="border-borderSubtle" />
+
+        <!-- Recognition Sensitivity -->
+        <div class="space-y-3">
+          <h4 class="text-xs font-semibold uppercase tracking-wider text-muted">AI Tracking Thresholds</h4>
+          <div>
+            <div class="flex justify-between text-xs text-muted mb-1">
+              <span>Face Match Threshold (Lower = Stricter)</span>
+              <span id="settingThresholdVal" class="font-mono text-ink">0.55</span>
+            </div>
+            <input id="settingThreshold" type="range" min="0.35" max="0.70" step="0.01" value="0.55" class="w-full accent-accent" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs text-muted mb-1">
+              <span>Disappearance Grace Period</span>
+              <span id="settingGraceVal" class="font-mono text-ink">3.0s</span>
+            </div>
+            <input id="settingGrace" type="range" min="1" max="10" step="0.5" value="3" class="w-full accent-accent" />
+          </div>
+        </div>
+
+        <hr class="border-borderSubtle" />
+
+        <!-- Privacy & Data Management -->
+        <div class="space-y-3">
+          <h4 class="text-xs font-semibold uppercase tracking-wider text-muted">Privacy & Local Storage</h4>
+          <p class="text-xs text-muted leading-relaxed">
+            PresenceGuard AI runs 100% locally in your browser. Biometric embeddings and alert logs are saved exclusively in <strong class="text-ink">IndexedDB</strong> and may be lost if you clear site data.
+          </p>
+          <button id="btnClearAllData" class="w-full py-2.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-danger text-xs font-semibold transition flex items-center justify-center gap-2">
+            <i data-lucide="trash-2" class="w-4 h-4"></i> Clear All Local Data
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TOAST NOTIFICATION ==================== -->
+  <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- ==================== APPLICATION SCRIPT ==================== -->
+  <script>
+    (() => {
+      'use strict';
+
+      // ============================================================
+      // 1. LOCAL DATABASE MODULE (IndexedDB — NO localStorage for biometrics)
+      // ============================================================
+      const DB_NAME = 'PresenceGuardDB';
+      const DB_VERSION = 1;
+
+      const LocalDatabase = {
+        db: null,
+        async open() {
+          if (this.db) return this.db;
+          return new Promise((resolve, reject) => {
+            if (!('indexedDB' in window)) {
+              reject(new Error('IndexedDB is not supported in this browser.'));
+              return;
+            }
+            const req = indexedDB.open(DB_NAME, DB_VERSION);
+            req.onupgradeneeded = (e) => {
+              const db = e.target.result;
+              if (!db.objectStoreNames.contains('person')) {
+                db.createObjectStore('person', { keyPath: 'id' });
+              }
+              if (!db.objectStoreNames.contains('history')) {
+                db.createObjectStore('history', { keyPath: 'id', autoIncrement: true });
+              }
+              if (!db.objectStoreNames.contains('settings')) {
+                db.createObjectStore('settings', { keyPath: 'key' });
+              }
+            };
+            req.onsuccess = (e) => {
+              this.db = e.target.result;
+              resolve(this.db);
+            };
+            req.onerror = () => reject(req.error);
+          });
+        },
+        async savePerson(name, descriptorFloat32) {
+          const db = await this.open();
+          return new Promise((resolve, reject) => {
+            const tx = db.transaction('person', 'readwrite');
+            tx.objectStore('person').put({
+              id: 'primary',
+              name: name.trim(),
+              descriptor: Array.from(descriptorFloat32),
+              registeredAt: new Date().toISOString()
+            });
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        },
+        async getPerson() {
+          const db = await this.open();
+          return new Promise((resolve, reject) => {
+            const tx = db.transaction('person', 'readonly');
+            const req = tx.objectStore('person').get('primary');
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => reject(req.error);
+          });
+        },
+        async deletePerson() {
+          const db = await this.open();
+          return new Promise((resolve, reject) => {
+            const tx = db.transaction('person', 'readwrite');
+            tx.objectStore('person').delete('primary');
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        },
+        async addHistory(type, message) {
+          const db = await this.open();
+          return new Promise((resolve, reject) => {
+            const tx = db.transaction('history', 'readwrite');
+            tx.objectStore('history').add({
+              type, // 'DISAPPEARED' | 'RETURNED' | 'INFO'
+              message,
+              timestamp: new Date().toISOString()
+            });
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        },
+        async getHistory() {
+          const db = await this.open();
+          return new Promise((resolve, reject) => {
+            const tx = db.transaction('history', 'readonly');
+            const req = tx.objectStore('history').getAll();
+            req.onsuccess = () => resolve((req.result || []).reverse().slice(0, 50));
+            req.onerror = () => reject(req.error);
+          });
+        },
+        async clearHistory() {
+          const db = await this.open();
+          return new Promise((resolve, reject) => {
+            const tx = db.transaction('history', 'readwrite');
+            tx.objectStore('history').clear();
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        },
+        async clearAll() {
+          const db = await this.open();
+          return new Promise((resolve, reject) => {
+            const tx = db.transaction(['person', 'history', 'settings'], 'readwrite');
+            tx.objectStore('person').clear();
+            tx.objectStore('history').clear();
+            tx.objectStore('settings').clear();
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        }
+      };
+
+      // ============================================================
+      // 2. AUDIO & SPEECH ALERT MANAGER
+      // ============================================================
+      const AlertManager = {
+        audioCtx: null,
+        soundUnlocked: false,
+        alertTimer: null,
+        isAlerting: false,
+        mutedTemporarily: false,
+
+        unlockAudio() {
+          try {
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContext) return false;
+            if (!this.audioCtx) this.audioCtx = new AudioContext();
+            if (this.audioCtx.state === 'suspended') {
+              this.audioCtx.resume();
+            }
+            this.soundUnlocked = true;
+            return true;
+          } catch (err) {
+            console.warn('Audio unlock failed:', err);
+            return false;
+          }
+        },
+
+        playBeepPattern() {
+          if (!state.settings.soundEnabled || this.mutedTemporarily) return;
+          try {
+            if (!this.audioCtx) this.unlockAudio();
+            if (!this.audioCtx) return;
+            const now = this.audioCtx.currentTime;
+            const vol = Math.max(0.01, (state.settings.volume / 100) * 0.45);
+
+            [0, 0.22].forEach((offset, idx) => {
+              const osc = this.audioCtx.createOscillator();
+              const gain = this.audioCtx.createGain();
+              osc.type = 'sawtooth';
+              osc.frequency.setValueAtTime(idx === 0 ? 880 : 660, now + offset);
+              gain.gain.setValueAtTime(0.001, now + offset);
+              gain.gain.exponentialRampToValueAtTime(vol, now + offset + 0.02);
+              gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.18);
+              osc.connect(gain);
+              gain.connect(this.audioCtx.destination);
+              osc.start(now + offset);
+              osc.stop(now + offset + 0.2);
+            });
+          } catch (err) {
+            console.warn('Beep error:', err);
+          }
+        },
+
+        speak(text) {
+          if (!state.settings.soundEnabled || !state.settings.voiceEnabled || this.mutedTemporarily) return;
+          if (!('speechSynthesis' in window)) return;
+          try {
+            window.speechSynthesis.cancel();
+            const utter = new SpeechSynthesisUtterance(text);
+            utter.rate = 1.05;
+            utter.pitch = 1.0;
+            utter.volume = state.settings.volume / 100;
+            window.speechSynthesis.speak(utter);
+          } catch (err) {
+            console.warn('Speech error:', err);
+          }
+        },
+
+        startDisappearanceAlert(personName) {
+          if (this.isAlerting) return;
+          this.isAlerting = true;
+          this.mutedTemporarily = false;
+
+          document.body.classList.add('alert-active-screen');
+          el.statusCard.classList.add('alert-active-card');
+          el.globalAlertBanner.classList.remove('hidden');
+          el.globalAlertSubtext.textContent = `${personName || 'Registered person'} is no longer visible in the camera frame.`;
+
+          const triggerOnce = () => {
+            if (!this.isAlerting) return;
+            this.playBeepPattern();
+            this.speak(`Alert! Alert! ${personName || 'Registered person'} is no longer detected!`);
+          };
+          triggerOnce();
+          this.alertTimer = setInterval(triggerOnce, 4500);
+        },
+
+        stopAlert() {
+          if (!this.isAlerting) return;
+          this.isAlerting = false;
+          this.mutedTemporarily = false;
+          if (this.alertTimer) {
+            clearInterval(this.alertTimer);
+            this.alertTimer = null;
+          }
+          if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+          }
+          document.body.classList.remove('alert-active-screen');
+          el.statusCard.classList.remove('alert-active-card');
+          el.globalAlertBanner.classList.add('hidden');
+        }
+      };
+
+      // ============================================================
+      // 3. STATE & DOM REFERENCES
+      // ============================================================
+      const state = {
+        modelsLoaded: false,
+        faceModelReady: false,
+        cocoModel: null,
+        stream: null,
+        registerStream: null,
+        devices: [],
+        selectedDeviceId: '',
+        registeredPerson: null, // { name, descriptor: Float32Array, registeredAt }
+        isMonitoring: false,
+        isPaused: false,
+        rafId: null,
+        lastDetectTime: 0,
+        frameCount: 0,
+        fpsLastTime: performance.now(),
+        monitorStartTime: null,
+        durationTimer: null,
+
+        // Tracking state machine
+        status: 'UNAVAILABLE', // 'DETECTED' | 'UNCERTAIN' | 'DISAPPEARED' | 'UNAVAILABLE'
+        trackedBodyBox: null, // [x, y, w, h]
+        lastFaceMatchTime: 0,
+        lastSeenTime: 0,
+        hadConfirmedOnce: false,
+        lastDistance: null,
+        confidencePct: 0,
+
+        settings: {
+          soundEnabled: true,
+          voiceEnabled: true,
+          volume: 85,
+          matchThreshold: 0.55,
+          gracePeriodSec: 3.0
+        }
+      };
+
+      const $ = (id) => document.getElementById(id);
+      const el = {
+        globalAlertBanner: $('globalAlertBanner'),
+        globalAlertSubtext: $('globalAlertSubtext'),
+        btnSilenceAlert: $('btnSilenceAlert'),
+        navCamDot: $('navCamDot'),
+        navCamText: $('navCamText'),
+        btnOpenSettings: $('btnOpenSettings'),
+        modelLoaderBar: $('modelLoaderBar'),
+        modelStatusText: $('modelStatusText'),
+        modelProgressFill: $('modelProgressFill'),
+        modelProgressPct: $('modelProgressPct'),
+        personAvatarBadge: $('personAvatarBadge'),
+        registeredPersonTitle: $('registeredPersonTitle'),
+        registrationStatusPill: $('registrationStatusPill'),
+        registeredPersonMeta: $('registeredPersonMeta'),
+        btnEnableSound: $('btnEnableSound'),
+        btnEnableSoundText: $('btnEnableSoundText'),
+        btnAddPerson: $('btnAddPerson'),
+        btnAddPersonText: $('btnAddPersonText'),
+        btnDeletePerson: $('btnDeletePerson'),
+        cameraSelect: $('cameraSelect'),
+        btnFullscreen: $('btnFullscreen'),
+        cameraStage: $('cameraStage'),
+        liveVideo: $('liveVideo'),
+        overlayCanvas: $('overlayCanvas'),
+        hudFps: $('hudFps'),
+        hudMatch: $('hudMatch'),
+        hudTrackingMode: $('hudTrackingMode'),
+        cameraOverlayMessage: $('cameraOverlayMessage'),
+        cameraOverlayIcon: $('cameraOverlayIcon'),
+        cameraOverlayTitle: $('cameraOverlayTitle'),
+        cameraOverlayDesc: $('cameraOverlayDesc'),
+        btnOverlayRetry: $('btnOverlayRetry'),
+        btnStartMonitor: $('btnStartMonitor'),
+        btnPauseMonitor: $('btnPauseMonitor'),
+        btnResumeMonitor: $('btnResumeMonitor'),
+        btnStopMonitor: $('btnStopMonitor'),
+        statusCard: $('statusCard'),
+        statusDuration: $('statusDuration'),
+        statusDotWrapper: $('statusDotWrapper'),
+        statusDot: $('statusDot'),
+        statusHeadline: $('statusHeadline'),
+        statusSubline: $('statusSubline'),
+        confidenceText: $('confidenceText'),
+        confidenceBar: $('confidenceBar'),
+        diagDistance: $('diagDistance'),
+        diagBodyTrack: $('diagBodyTrack'),
+        alertHistoryList: $('alertHistoryList'),
+        btnClearHistory: $('btnClearHistory'),
+        registerModal: $('registerModal'),
+        btnCloseRegister: $('btnCloseRegister'),
+        btnCancelRegister: $('btnCancelRegister'),
+        inputPersonName: $('inputPersonName'),
+        registerVideo: $('registerVideo'),
+        faceGuideOval: $('faceGuideOval'),
+        registerGuideText: $('registerGuideText'),
+        inputConsent: $('inputConsent'),
+        registerFeedback: $('registerFeedback'),
+        btnCaptureFace: $('btnCaptureFace'),
+        settingsModal: $('settingsModal'),
+        btnCloseSettings: $('btnCloseSettings'),
+        settingSoundEnabled: $('settingSoundEnabled'),
+        settingVoiceEnabled: $('settingVoiceEnabled'),
+        settingVolume: $('settingVolume'),
+        settingVolumeVal: $('settingVolumeVal'),
+        btnTestAlert: $('btnTestAlert'),
+        settingThreshold: $('settingThreshold'),
+        settingThresholdVal: $('settingThresholdVal'),
+        settingGrace: $('settingGrace'),
+        settingGraceVal: $('settingGraceVal'),
+        btnClearAllData: $('btnClearAllData'),
+        toastContainer: $('toastContainer')
+      };
+
+      // ============================================================
+      // 4. UI HELPERS
+      // ============================================================
+      function showToast(msg, type = 'info') {
+        const colors = {
+          info: 'bg-white border-borderSubtle text-ink',
+          success: 'bg-green-50 border-green-200 text-green-900',
+          warn: 'bg-amber-50 border-amber-200 text-amber-900',
+          error: 'bg-red-50 border-red-200 text-red-900'
+        };
+        const t = document.createElement('div');
+        t.className = `px-4 py-2.5 rounded-xl border shadow-lg text-xs font-semibold pointer-events-auto transition-opacity duration-300 ${colors[type] || colors.info}`;
+        t.textContent = msg;
+        el.toastContainer.appendChild(t);
+        setTimeout(() => {
+          t.style.opacity = '0';
+          setTimeout(() => t.remove(), 300);
+        }, 3200);
+      }
+
+      function updateModelProgress(pct, text) {
+        el.modelProgressFill.style.width = `${pct}%`;
+        el.modelProgressPct.textContent = `${pct}%`;
+        el.modelStatusText.textContent = text;
+        if (pct >= 100) {
+          setTimeout(() => el.modelLoaderBar.classList.add('hidden'), 1500);
+        }
+      }
+
+      function setStatusUI(newStatus, sublineOverride = '') {
+        state.status = newStatus;
+        el.statusDot.classList.remove('blink-fast');
+        el.statusCard.classList.remove('border-success', 'border-danger', 'border-warning', 'border-borderSubtle');
+
+        const name = state.registeredPerson ? state.registeredPerson.name : 'Registered Person';
+
+        if (newStatus === 'DETECTED') {
+          el.statusCard.classList.add('border-success');
+          el.statusDotWrapper.className = 'w-12 h-12 rounded-2xl bg-green-50 border border-green-200 flex items-center justify-center shrink-0';
+          el.statusDot.className = 'w-4 h-4 rounded-full bg-success';
+          el.statusHeadline.className = 'text-lg sm:text-xl font-extrabold tracking-tight text-success';
+          el.statusHeadline.textContent = 'PERSON DETECTED';
+          el.statusSubline.textContent = sublineOverride || `${name} is actively tracked in frame.`;
+          el.confidenceBar.className = 'h-full bg-success transition-all duration-200';
+        } else if (newStatus === 'DISAPPEARED') {
+          el.statusCard.classList.add('border-danger');
+          el.statusDotWrapper.className = 'w-12 h-12 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center shrink-0';
+          el.statusDot.className = 'w-4 h-4 rounded-full bg-danger blink-fast';
+          el.statusHeadline.className = 'text-lg sm:text-xl font-extrabold tracking-tight text-danger';
+          el.statusHeadline.textContent = 'PERSON NOT DETECTED';
+          el.statusSubline.textContent = sublineOverride || `Alert! ${name} disappeared from the monitored frame.`;
+          el.confidenceBar.className = 'h-full bg-danger transition-all duration-200';
+        } else if (newStatus === 'UNCERTAIN') {
+          el.statusCard.classList.add('border-warning');
+          el.statusDotWrapper.className = 'w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0';
+          el.statusDot.className = 'w-4 h-4 rounded-full bg-warning';
+          el.statusHeadline.className = 'text-lg sm:text-xl font-extrabold tracking-tight text-warning';
+          el.statusHeadline.textContent = 'TRACKING UNCERTAIN';
+          el.statusSubline.textContent = sublineOverride || 'Show face to confirm identity or body association.';
+          el.confidenceBar.className = 'h-full bg-warning transition-all duration-200';
+        } else {
+          el.statusCard.classList.add('border-borderSubtle');
+          el.statusDotWrapper.className = 'w-12 h-12 rounded-2xl bg-slate-100 border border-borderSubtle flex items-center justify-center shrink-0';
+          el.statusDot.className = 'w-4 h-4 rounded-full bg-slate-400';
+          el.statusHeadline.className = 'text-lg sm:text-xl font-extrabold tracking-tight text-ink';
+          el.statusHeadline.textContent = 'CAMERA UNAVAILABLE';
+          el.statusSubline.textContent = sublineOverride || 'Start the camera to begin monitoring.';
+          el.confidenceBar.className = 'h-full bg-slate-400 transition-all duration-200';
+        }
+      }
+
+      function renderRegisteredPersonUI() {
+        if (state.registeredPerson) {
+          el.personAvatarBadge.className = 'w-12 h-12 rounded-2xl bg-green-50 border border-green-200 flex items-center justify-center shrink-0';
+          el.personAvatarBadge.innerHTML = `<i data-lucide="user-check" class="w-6 h-6 text-success"></i>`;
+          el.registeredPersonTitle.textContent = state.registeredPerson.name;
+          el.registrationStatusPill.textContent = 'Registered Locally';
+          el.registrationStatusPill.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-green-50 text-success border border-green-200';
+          const dt = new Date(state.registeredPerson.registeredAt).toLocaleString();
+          el.registeredPersonMeta.textContent = `128-d face embedding stored in IndexedDB • Registered ${dt}`;
+          el.btnAddPersonText.textContent = 'Replace Face';
+          el.btnDeletePerson.classList.remove('hidden');
+          el.btnDeletePerson.classList.add('flex');
+        } else {
+          el.personAvatarBadge.className = 'w-12 h-12 rounded-2xl bg-slate-100 border border-borderSubtle flex items-center justify-center shrink-0';
+          el.personAvatarBadge.innerHTML = `<i data-lucide="user-plus" class="w-6 h-6 text-muted"></i>`;
+          el.registeredPersonTitle.textContent = 'No Person Registered';
+          el.registrationStatusPill.textContent = 'Unregistered';
+          el.registrationStatusPill.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-muted border border-borderSubtle';
+          el.registeredPersonMeta.textContent = "Register one individual's face locally to begin face-first presence monitoring.";
+          el.btnAddPersonText.textContent = 'Add Person';
+          el.btnDeletePerson.classList.add('hidden');
+          el.btnDeletePerson.classList.remove('flex');
+        }
+        lucide.createIcons();
+      }
+
+      async function renderHistory() {
+        try {
+          const items = await LocalDatabase.getHistory();
+          if (!items.length) {
+            el.alertHistoryList.innerHTML = `<div class="text-center py-8 text-xs text-muted">No disappearance or return events recorded yet.</div>`;
+            return;
+          }
+          el.alertHistoryList.innerHTML = items.map(item => {
+            const isGone = item.type === 'DISAPPEARED';
+            const badgeColor = isGone ? 'bg-red-50 text-danger border-red-200' : 'bg-green-50 text-success border-green-200';
+            const timeStr = new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            return `
+              <div class="bg-bg border border-borderSubtle rounded-xl p-2.5 flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold border ${badgeColor} mb-1">${item.type}</span>
+                  <p class="text-xs text-ink font-medium truncate">${item.message}</p>
+                </div>
+                <span class="text-[10px] font-mono text-muted shrink-0">${timeStr}</span>
+              </div>
+            `;
+          }).join('');
+        } catch (err) {
+          console.warn('History render error:', err);
+        }
+      }
+
+      // ============================================================
+      // 5. AI MODEL LOADING (face-api.js + COCO-SSD)
+      // ============================================================
+      async function loadAIModels() {
+        try {
+          updateModelProgress(15, 'Loading Face-API detection & recognition models...');
+          const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model';
+          if (typeof faceapi !== 'undefined') {
+            await Promise.all([
+              faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+              faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+              faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+            ]);
+            state.faceModelReady = true;
+          }
+          updateModelProgress(65, 'Loading TensorFlow.js COCO-SSD person tracker...');
+          if (typeof cocoSsd !== 'undefined') {
+            state.cocoModel = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+          }
+          state.modelsLoaded = true;
+          updateModelProgress(100, 'AI Vision Engines Ready (Face-API + COCO-SSD)');
+          showToast('AI models loaded successfully.', 'success');
+        } catch (err) {
+          console.error('Model loading error:', err);
+          updateModelProgress(100, 'Limited mode: AI models failed to download (check internet).');
+          showToast('Could not load AI models from CDN. Verify your connection.', 'error');
+        }
+      }
+
+      // ============================================================
+      // 6. CAMERA MANAGER (MediaDevices API)
+      // ============================================================
+      async function enumerateCameras() {
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+          const all = await navigator.mediaDevices.enumerateDevices();
+          state.devices = all.filter(d => d.kind === 'videoinput');
+          el.cameraSelect.innerHTML = '';
+          if (state.devices.length === 0) {
+            el.cameraSelect.innerHTML = '<option value="">No camera found</option>';
+            return;
+          }
+          state.devices.forEach((d, idx) => {
+            const opt = document.createElement('option');
+            opt.value = d.deviceId;
+            opt.textContent = d.label || `Camera ${idx + 1}`;
+            el.cameraSelect.appendChild(opt);
+          });
+          if (state.selectedDeviceId) el.cameraSelect.value = state.selectedDeviceId;
+        } catch (err) {
+          console.warn('Enumerate devices error:', err);
+        }
+      }
+
+      function stopCameraStream(stream) {
+        if (!stream) return;
+        stream.getTracks().forEach(t => t.stop());
+      }
+
+      async function startCamera(deviceId = '') {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          showCameraError('Browser Unsupported', 'Your browser does not support camera access via MediaDevices API.');
+          return false;
+        }
+        stopCameraStream(state.stream);
+
+        const constraints = deviceId
+          ? { video: { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false }
+          : { video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false };
+
+        try {
+          state.stream = await navigator.mediaDevices.getUserMedia(constraints);
+        } catch (err) {
+          // Fallback without facingMode if device rejects it
+          try {
+            state.stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          } catch (fallbackErr) {
+            const msg = fallbackErr.name === 'NotAllowedError'
+              ? 'Camera permission was denied. Allow camera access in your browser settings and retry.'
+              : 'No usable camera could be initialized.';
+            showCameraError('Camera Unavailable', msg);
+            AlertManager.stopAlert(); // Never classify camera error as disappearance!
+            setStatusUI('UNAVAILABLE', msg);
+            return false;
+          }
+        }
+
+        el.liveVideo.srcObject = state.stream;
+        el.cameraOverlayMessage.classList.add('hidden');
+        el.navCamDot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+        el.navCamText.textContent = 'Camera Active';
+
+        // Handle camera track disconnection
+        const track = state.stream.getVideoTracks()[0];
+        if (track) {
+          state.selectedDeviceId = track.getSettings().deviceId || deviceId;
+          track.onended = () => {
+            AlertManager.stopAlert();
+            showCameraError('Camera Disconnected', 'The camera feed was interrupted. Reconnect and restart.');
+            setStatusUI('UNAVAILABLE', 'Camera disconnected. Monitoring paused safely.');
+            el.navCamDot.className = 'w-2 h-2 rounded-full bg-gray-500';
+            el.navCamText.textContent = 'Disconnected';
+            stopMonitoring();
+          };
+        }
+
+        await enumerateCameras();
+        return true;
+      }
+
+      function showCameraError(title, desc) {
+        el.cameraOverlayTitle.textContent = title;
+        el.cameraOverlayDesc.textContent = desc;
+        el.cameraOverlayMessage.classList.remove('hidden');
+        el.navCamDot.className = 'w-2 h-2 rounded-full bg-red-500';
+        el.navCamText.textContent = 'Offline';
+      }
+
+      // ============================================================
+      // 7. GEOMETRY HELPERS (IoU & Euclidean Distance)
+      // ============================================================
+      function computeIoU(boxA, boxB) {
+        const [ax, ay, aw, ah] = boxA;
+        const [bx, by, bw, bh] = boxB;
+        const x1 = Math.max(ax, bx);
+        const y1 = Math.max(ay, by);
+        const x2 = Math.min(ax + aw, bx + bw);
+        const y2 = Math.min(ay + ah, by + bh);
+        const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+        if (inter === 0) return 0;
+        const union = aw * ah + bw * bh - inter;
+        return union > 0 ? inter / union : 0;
+      }
+
+      function isFaceInsideBody(faceBox, bodyBox) {
+        const fcx = faceBox.x + faceBox.width / 2;
+        const fcy = faceBox.y + faceBox.height / 2;
+        const [bx, by, bw, bh] = bodyBox;
+        return fcx >= bx && fcx <= bx + bw && fcy >= by && fcy <= by + bh * 0.7;
+      }
+
+      function euclideanDistance(a, b) {
+        let sum = 0;
+        for (let i = 0; i < a.length; i++) {
+          const d = a[i] - b[i];
+          sum += d * d;
+        }
+        return Math.sqrt(sum);
+      }
+
+      // ============================================================
+      // 8. MONITORING & FACE-FIRST BODY TRACKING LOOP
+      // ============================================================
+      async function startMonitoring() {
+        if (!state.stream) {
+          const ok = await startCamera(state.selectedDeviceId);
+          if (!ok) return;
+        }
+        AlertManager.unlockAudio();
+        state.isMonitoring = true;
+        state.isPaused = false;
+        state.hadConfirmedOnce = false;
+        state.trackedBodyBox = null;
+        state.lastSeenTime = performance.now();
+        state.monitorStartTime = Date.now();
+
+        el.btnStartMonitor.disabled = true;
+        el.btnPauseMonitor.disabled = false;
+        el.btnResumeMonitor.disabled = true;
+        el.btnStopMonitor.disabled = false;
+
+        if (!state.registeredPerson) {
+          setStatusUI('UNCERTAIN', 'Camera live. Register a person to enable identity alerts.');
+        } else {
+          setStatusUI('UNCERTAIN', 'Scanning frame to identify registered face...');
+        }
+
+        if (state.durationTimer) clearInterval(state.durationTimer);
+        state.durationTimer = setInterval(() => {
+          if (!state.isMonitoring || state.isPaused) return;
+          const sec = Math.floor((Date.now() - state.monitorStartTime) / 1000);
+          const h = String(Math.floor(sec / 3600)).padStart(2, '0');
+          const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+          const s = String(sec % 60).padStart(2, '0');
+          el.statusDuration.textContent = `${h}:${m}:${s}`;
+        }, 1000);
+
+        if (state.rafId) cancelAnimationFrame(state.rafId);
+        state.rafId = requestAnimationFrame(detectionLoop);
+      }
+
+      function pauseMonitoring() {
+        state.isPaused = true;
+        AlertManager.stopAlert();
+        el.btnPauseMonitor.disabled = true;
+        el.btnResumeMonitor.disabled = false;
+        el.hudTrackingMode.textContent = 'Paused';
+        showToast('Monitoring paused.', 'info');
+      }
+
+      function resumeMonitoring() {
+        state.isPaused = false;
+        state.lastSeenTime = performance.now();
+        el.btnPauseMonitor.disabled = false;
+        el.btnResumeMonitor.disabled = true;
+        showToast('Monitoring resumed.', 'info');
+      }
+
+      function stopMonitoring() {
+        state.isMonitoring = false;
+        state.isPaused = false;
+        AlertManager.stopAlert();
+        if (state.rafId) {
+          cancelAnimationFrame(state.rafId);
+          state.rafId = null;
+        }
+        if (state.durationTimer) {
+          clearInterval(state.durationTimer);
+          state.durationTimer = null;
+        }
+        stopCameraStream(state.stream);
+        state.stream = null;
+
+        el.btnStartMonitor.disabled = false;
+        el.btnPauseMonitor.disabled = true;
+        el.btnResumeMonitor.disabled = true;
+        el.btnStopMonitor.disabled = true;
+        el.hudFps.textContent = 'FPS: --';
+        el.hudMatch.textContent = 'Match: --';
+        el.hudTrackingMode.textContent = 'Idle';
+        el.diagBodyTrack.textContent = 'None';
+        el.navCamDot.className = 'w-2 h-2 rounded-full bg-gray-500';
+        el.navCamText.textContent = 'Camera Idle';
+
+        const ctx = el.overlayCanvas.getContext('2d');
+        ctx.clearRect(0, 0, el.overlayCanvas.width, el.overlayCanvas.height);
+
+        setStatusUI('UNAVAILABLE', 'Monitoring stopped. Start camera to resume.');
+        showCameraError('Camera Stopped', 'Click "Start Camera" to resume live presence monitoring.');
+      }
+
+      async function detectionLoop(now) {
+        if (!state.isMonitoring) return;
+        state.rafId = requestAnimationFrame(detectionLoop);
+        if (state.isPaused) return;
+
+        // Run inference ~4-5 times per second to keep mobile smooth
+        if (now - state.lastDetectTime < 220) return;
+        state.lastDetectTime = now;
+
+        const video = el.liveVideo;
+        if (!video || video.readyState < 2 || video.videoWidth === 0) return;
+
+        // Resize canvas to match video native resolution
+        const canvas = el.overlayCanvas;
+        if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+        }
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // FPS counter
+        state.frameCount++;
+        if (now - state.fpsLastTime >= 1000) {
+          el.hudFps.textContent = `FPS: ${state.frameCount}`;
+          state.frameCount = 0;
+          state.fpsLastTime = now;
+        }
+
+        // Detect persons (COCO-SSD)
+        let personBoxes = [];
+        if (state.cocoModel) {
+          try {
+            const preds = await state.cocoModel.detect(video);
+            personBoxes = preds.filter(p => p.class === 'person' && p.score > 0.45).map(p => p.bbox);
+          } catch (e) { /* skip frame */ }
+        }
+
+        // Detect faces & compute descriptors (face-api.js)
+        let faceResults = [];
+        if (state.faceModelReady) {
+          try {
+            faceResults = await faceapi
+              .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 }))
+              .withFaceLandmarks()
+              .withFaceDescriptors();
+          } catch (e) { /* skip frame */ }
+        }
+
+        // Phase 1: Match faces against registered descriptor
+        let matchedFaceBox = null;
+        let bestDist = Infinity;
+        if (state.registeredPerson && faceResults.length > 0) {
+          const targetDesc = state.registeredPerson.descriptor;
+          for (const f of faceResults) {
+            const dist = euclideanDistance(f.descriptor, targetDesc);
+            if (dist < bestDist) bestDist = dist;
+            if (dist < state.settings.matchThreshold && !matchedFaceBox) {
+              matchedFaceBox = f.detection.box;
+            }
+          }
+        }
+
+        // Update diagnostic confidence
+        if (bestDist < Infinity) {
+          state.lastDistance = bestDist;
+          const pct = Math.max(0, Math.min(100, Math.round((1 - bestDist / 1.0) * 100)));
+          state.confidencePct = pct;
+          el.diagDistance.textContent = bestDist.toFixed(2);
+          el.hudMatch.textContent = `Match: ${pct}%`;
+          el.confidenceText.textContent = `${pct}%`;
+          el.confidenceBar.style.width = `${pct}%`;
+        } else {
+          el.diagDistance.textContent = '--';
+          el.hudMatch.textContent = 'Match: --';
+        }
+
+        // Phase 2: Face-First Body Association & IoU Tracking
+        let currentBodyFound = false;
+        let trackingMode = 'Searching';
+
+        if (matchedFaceBox) {
+          state.lastFaceMatchTime = now;
+          state.lastSeenTime = now;
+          state.hadConfirmedOnce = true;
+          trackingMode = 'Face+Body';
+
+          // Associate face with overlapping COCO-SSD person box
+          const assocBody = personBoxes.find(b => isFaceInsideBody(matchedFaceBox, b));
+          if (assocBody) {
+            state.trackedBodyBox = assocBody;
+          } else {
+            // Fallback pseudo-body box derived from face
+            state.trackedBodyBox = [
+              Math.max(0, matchedFaceBox.x - matchedFaceBox.width * 0.6),
+              matchedFaceBox.y,
+              matchedFaceBox.width * 2.2,
+              matchedFaceBox.height * 3.8
+            ];
+          }
+          currentBodyFound = true;
+        } else if (state.trackedBodyBox && personBoxes.length > 0) {
+          // Track body via IoU even if face is turned away
+          let bestIoU = 0;
+          let bestBox = null;
+          for (const b of personBoxes) {
+            const iou = computeIoU(state.trackedBodyBox, b);
+            if (iou > bestIoU) {
+              bestIoU = iou;
+              bestBox = b;
+            }
+          }
+          if (bestIoU >= 0.25 && bestBox) {
+            state.trackedBodyBox = bestBox;
+            state.lastSeenTime = now;
+            currentBodyFound = true;
+            trackingMode = 'Body IoU';
+          }
+        }
+
+        el.hudTrackingMode.textContent = trackingMode;
+        el.diagBodyTrack.textContent = currentBodyFound ? trackingMode : 'Lost';
+
+        // Draw overlays
+        personBoxes.forEach(b => {
+          const [x, y, w, h] = b;
+          const isTracked = state.trackedBodyBox && computeIoU(b, state.trackedBodyBox) > 0.5 && currentBodyFound;
+          ctx.strokeStyle = isTracked ? '#10b981' : '#6b7280';
+          ctx.lineWidth = isTracked ? 3 : 1.5;
+          ctx.strokeRect(x, y, w, h);
+          if (isTracked) {
+            ctx.fillStyle = 'rgba(16, 185, 129, 0.85)';
+            ctx.fillRect(x, Math.max(0, y - 22), 140, 22);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 12px Inter, sans-serif';
+            ctx.fillText(state.registeredPerson ? state.registeredPerson.name : 'Tracked', x + 6, Math.max(15, y - 7));
+          }
+        });
+
+        faceResults.forEach(f => {
+          const box = f.detection.box;
+          const isMatch = matchedFaceBox && box.x === matchedFaceBox.x && box.y === matchedFaceBox.y;
+          ctx.strokeStyle = isMatch ? '#10b981' : '#f59e0b';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(box.x, box.y, box.width, box.height);
+        });
+
+        // Phase 3: State Machine & Disappearance / Recovery Logic
+        if (!state.registeredPerson) {
+          setStatusUI('UNCERTAIN', 'Register a person face to enable disappearance alerts.');
+          return;
+        }
+
+        const timeSinceSeen = (now - state.lastSeenTime) / 1000;
+        const graceSec = state.settings.gracePeriodSec;
+
+        if (currentBodyFound) {
+          if (state.status === 'DISAPPEARED') {
+            AlertManager.stopAlert();
+            await LocalDatabase.addHistory('RETURNED', `${state.registeredPerson.name} returned and was re-identified.`);
+            renderHistory();
+            showToast(`${state.registeredPerson.name} returned!`, 'success');
+          }
+          setStatusUI('DETECTED', `${state.registeredPerson.name} detected (${trackingMode}).`);
+        } else if (state.hadConfirmedOnce && timeSinceSeen >= graceSec) {
+          if (state.status !== 'DISAPPEARED') {
+            setStatusUI('DISAPPEARED');
+            AlertManager.startDisappearanceAlert(state.registeredPerson.name);
+            await LocalDatabase.addHistory('DISAPPEARED', `${state.registeredPerson.name} disappeared from frame.`);
+            renderHistory();
+          }
+        } else {
+          setStatusUI('UNCERTAIN', state.hadConfirmedOnce
+            ? `Lost sight temporarily (${Math.max(0, graceSec - timeSinceSeen).toFixed(1)}s before alert)`
+            : 'Looking for registered person face...');
+        }
+      }
+
+      // ============================================================
+      // 9. FACE REGISTRATION MODAL WORKFLOW
+      // ============================================================
+      async function openRegisterModal() {
+        if (!state.faceModelReady) {
+          showToast('Face recognition model is still loading. Please wait.', 'warn');
+          return;
+        }
+        el.registerModal.classList.remove('hidden');
+        el.registerFeedback.classList.add('hidden');
+        el.inputPersonName.value = state.registeredPerson ? state.registeredPerson.name : '';
+
+        try {
+          state.registerStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+            audio: false
+          });
+          el.registerVideo.srcObject = state.registerStream;
+        } catch (err) {
+          showRegisterFeedback('Camera permission denied. Allow camera access to register.', 'error');
+        }
+      }
+
+      function closeRegisterModal() {
+        el.registerModal.classList.add('hidden');
+        stopCameraStream(state.registerStream);
+        state.registerStream = null;
+      }
+
+      function showRegisterFeedback(msg, type = 'info') {
+        el.registerFeedback.classList.remove('hidden', 'bg-red-50', 'text-danger', 'bg-green-50', 'text-success', 'bg-blue-50', 'text-accent', 'border', 'border-red-200', 'border-green-200', 'border-blue-200');
+        el.registerFeedback.textContent = msg;
+        if (type === 'error') {
+          el.registerFeedback.classList.add('bg-red-50', 'text-danger', 'border', 'border-red-200');
+        } else if (type === 'info') {
+          el.registerFeedback.classList.add('bg-blue-50', 'text-accent', 'border', 'border-blue-200');
+        } else {
+          el.registerFeedback.classList.add('bg-green-50', 'text-success', 'border', 'border-green-200');
+        }
+      }
+
+      async function captureAndRegisterFace() {
+        const name = el.inputPersonName.value.trim();
+        if (!name) {
+          showRegisterFeedback('Please enter a display name.', 'error');
+          return;
+        }
+        if (!el.inputConsent.checked) {
+          showRegisterFeedback('Please confirm consent before capturing biometric data.', 'error');
+          return;
+        }
+        if (!el.registerVideo || el.registerVideo.readyState < 2) {
+          showRegisterFeedback('Camera feed is not ready yet.', 'error');
+          return;
+        }
+
+        el.btnCaptureFace.disabled = true;
+        showRegisterFeedback('Analyzing face quality & computing 128-d embedding...', 'info');
+
+        try {
+          const detections = await faceapi
+            .detectAllFaces(el.registerVideo, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
+            .withFaceLandmarks()
+            .withFaceDescriptors();
+
+          if (detections.length === 0) {
+            showRegisterFeedback('No face detected. Move closer and ensure good lighting.', 'error');
+            el.btnCaptureFace.disabled = false;
+            return;
+          }
+          if (detections.length > 1) {
+            showRegisterFeedback('Multiple faces detected. Ensure only one person is in view.', 'error');
+            el.btnCaptureFace.disabled = false;
+            return;
+          }
+
+          const descriptor = detections[0].descriptor;
+          await LocalDatabase.savePerson(name, descriptor);
+          state.registeredPerson = {
+            name,
+            descriptor: new Float32Array(descriptor),
+            registeredAt: new Date().toISOString()
+          };
+          renderRegisteredPersonUI();
+          showToast(`${name} registered locally!`, 'success');
+          closeRegisterModal();
+        } catch (err) {
+          console.error('Capture error:', err);
+          showRegisterFeedback('Failed to extract face embedding. Try again.', 'error');
+        } finally {
+          el.btnCaptureFace.disabled = false;
+        }
+      }
+
+      // ============================================================
+      // 10. EVENT LISTENERS & INITIALIZATION
+      // ============================================================
+      function bindEvents() {
+        el.btnOverlayRetry.addEventListener('click', startMonitoring);
+        el.btnStartMonitor.addEventListener('click', startMonitoring);
+        el.btnPauseMonitor.addEventListener('click', pauseMonitoring);
+        el.btnResumeMonitor.addEventListener('click', resumeMonitoring);
+        el.btnStopMonitor.addEventListener('click', stopMonitoring);
+
+        el.cameraSelect.addEventListener('change', (e) => {
+          state.selectedDeviceId = e.target.value;
+          if (state.isMonitoring) startCamera(state.selectedDeviceId);
+        });
+
+        el.btnFullscreen.addEventListener('click', () => {
+          if (!document.fullscreenElement) {
+            el.cameraStage.requestFullscreen?.().catch(() => {});
+          } else {
+            document.exitFullscreen?.().catch(() => {});
+          }
+        });
+
+        el.btnEnableSound.addEventListener('click', () => {
+          const ok = AlertManager.unlockAudio();
+          if (ok) {
+            AlertManager.playBeepPattern();
+            el.btnEnableSoundText.textContent = 'Sound Ready';
+            showToast('Audio alert engine unlocked.', 'success');
+          } else {
+            showToast('Could not unlock audio.', 'warn');
+          }
+        });
+
+        el.btnSilenceAlert.addEventListener('click', () => {
+          AlertManager.mutedTemporarily = true;
+          if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+          showToast('Audio silenced for current alert.', 'info');
+        });
+
+        el.btnAddPerson.addEventListener('click', openRegisterModal);
+        el.btnCloseRegister.addEventListener('click', closeRegisterModal);
+        el.btnCancelRegister.addEventListener('click', closeRegisterModal);
+        el.btnCaptureFace.addEventListener('click', captureAndRegisterFace);
+
+        el.btnDeletePerson.addEventListener('click', async () => {
+          await LocalDatabase.deletePerson();
+          state.registeredPerson = null;
+          state.hadConfirmedOnce = false;
+          state.trackedBodyBox = null;
+          AlertManager.stopAlert();
+          renderRegisteredPersonUI();
+          showToast('Registered person deleted from IndexedDB.', 'info');
+        });
+
+        el.btnClearHistory.addEventListener('click', async () => {
+          await LocalDatabase.clearHistory();
+          renderHistory();
+          showToast('Alert history cleared.', 'info');
+        });
+
+        // Settings Modal
+        el.btnOpenSettings.addEventListener('click', () => el.settingsModal.classList.remove('hidden'));
+        el.btnCloseSettings.addEventListener('click', () => el.settingsModal.classList.add('hidden'));
+
+        el.settingSoundEnabled.addEventListener('change', (e) => state.settings.soundEnabled = e.target.checked);
+        el.settingVoiceEnabled.addEventListener('change', (e) => state.settings.voiceEnabled = e.target.checked);
+        el.settingVolume.addEventListener('input', (e) => {
+          state.settings.volume = Number(e.target.value);
+          el.settingVolumeVal.textContent = `${state.settings.volume}%`;
+        });
+        el.settingThreshold.addEventListener('input', (e) => {
+          state.settings.matchThreshold = Number(e.target.value);
+          el.settingThresholdVal.textContent = state.settings.matchThreshold.toFixed(2);
+        });
+        el.settingGrace.addEventListener('input', (e) => {
+          state.settings.gracePeriodSec = Number(e.target.value);
+          el.settingGraceVal.textContent = `${state.settings.gracePeriodSec.toFixed(1)}s`;
+        });
+        el.btnTestAlert.addEventListener('click', () => {
+          AlertManager.unlockAudio();
+          AlertManager.playBeepPattern();
+          AlertManager.speak('Test alert. PresenceGuard audio system is active.');
+        });
+
+        el.btnClearAllData.addEventListener('click', async () => {
+          await LocalDatabase.clearAll();
+          state.registeredPerson = null;
+          state.hadConfirmedOnce = false;
+          AlertManager.stopAlert();
+          renderRegisteredPersonUI();
+          renderHistory();
+          el.settingsModal.classList.add('hidden');
+          showToast('All local IndexedDB data cleared.', 'info');
+        });
+      }
+
+      async function init() {
+        lucide.createIcons();
+        bindEvents();
+
+        try {
+          const savedPerson = await LocalDatabase.getPerson();
+          if (savedPerson && savedPerson.descriptor) {
+            state.registeredPerson = {
+              name: savedPerson.name,
+              descriptor: new Float32Array(savedPerson.descriptor),
+              registeredAt: savedPerson.registeredAt
+            };
+          }
+          renderRegisteredPersonUI();
+          await renderHistory();
+        } catch (err) {
+          console.warn('IndexedDB init warning:', err);
+          showToast('Local storage unavailable in this browser context.', 'warn');
+        }
+
+        await enumerateCameras();
+        loadAIModels();
+      }
+
+      window.addEventListener('DOMContentLoaded', init);
+    })();
+  </script>
+</body>
+</html>
